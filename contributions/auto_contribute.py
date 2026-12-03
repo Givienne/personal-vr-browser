@@ -117,7 +117,10 @@ def scan_once(catalog: Path, incoming: Path, state_file: Path,
             fresh.append(item)
             if send:
                 if not upload_config or not layout_file:
-                    raise ValueError('Provider-issued upload.config and layout are required')
+                    raise ValueError('Approved provider upload config and layout are required')
+                official = Path(catalog).parent / '.meta' / 'upload.config'
+                if Path(upload_config).resolve() != official.resolve():
+                    raise ValueError('Uploads must use only the official catalog metadata config')
                 sender = uploader or upload_once
                 target = sender(item=item, upload_config=upload_config,
                                 layout_file=layout_file, environ=env)
@@ -136,11 +139,32 @@ def main():
     parser.add_argument('--layout', type=Path, help='Provider-issued upload destination layout')
     parser.add_argument('--loop', action='store_true')
     parser.add_argument('--interval', type=int, default=3600)
+    parser.add_argument('--device', action='store_true',
+                        help='Discover versions installed on a connected, authorized Quest via ADB')
+    parser.add_argument('--serial', help='ADB device serial (optional)')
+    parser.add_argument('--pull-approved', action='store_true',
+                        help='Stage only explicitly authorized, single-APK device packages')
+    parser.add_argument('--allowlist', type=Path,
+                        help='Owner-only JSON list of package IDs approved for redistribution')
     args = parser.parse_args()
+    if args.pull_approved and (not args.device or args.allowlist is None):
+        parser.error('--pull-approved requires --device and --allowlist')
+    if args.send and not args.pull_approved:
+        parser.error('--send requires --device --pull-approved and an explicit allowlist')
+    if args.send and not args.upload_config:
+        parser.error('--send requires the official metadata upload config')
     if args.loop and args.interval < 60:
         parser.error('Loop interval must be at least 60 seconds')
     try:
         while True:
+            if args.device:
+                from device_scan import installed_candidates, stage_approved
+                inventory = installed_candidates(args.catalog, serial=args.serial)
+                print(f'{len(inventory)} installed-device version candidate(s) found.', flush=True)
+                if args.pull_approved:
+                    pulled = stage_approved(inventory, incoming=args.incoming,
+                                            allowlist=args.allowlist, serial=args.serial)
+                    print(f'{len(pulled)} approved single-APK candidate(s) staged.', flush=True)
             candidates = scan_once(args.catalog, args.incoming, args.state, send=args.send,
                                    upload_config=args.upload_config, layout_file=args.layout)
             print(f'{len(candidates)} new local APK release(s) identified. ' +
