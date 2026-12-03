@@ -1,63 +1,68 @@
-# Private Contribution Manager
+# Private contribution tools
 
-This directory contains an **administrator-only** version review and contribution workflow. The public Personal VR Browser remains a download-only website with no headset, ADB, sideloading, or visitor upload requirement.
+The contribution utilities are administrator-only; no public HTTP endpoint
+invokes them or exposes device inventory, credentials, or APKs.
 
-Files:
-- detect_releases.py: compare administrator-provided package/versionCode data to the cached catalog.
-- contribution_queue.py: import candidates, attach files the administrator may contribute, review them, and calculate SHA-256.
-- prepare_submission.py: verify approved attachments and generate an offline review manifest.
-- authorized_upload.py: produce that offline plan, or use an explicitly authorized rclone configuration to transfer one approved file to a provider-specified destination.
+## Scan an authorized connected Quest (read-only)
 
-All operations except the gated send command are offline. The tools do not independently discover new releases, obtain permission to redistribute packages, or know VRSRC's official upload path or acceptance protocol.
+On your **local computer with ADB and Quest USB debugging**, not the VPS:
 
-## Local-only usage
+```bash
+cd contributions
+python3 device_scan.py \\
+  --catalog /path/to/catalog.json
+```
 
-Run the tests from this directory:
+Add `--serial SERIAL` if more than one authorized device is connected.
+This performs `adb shell pm list packages -f -3 --show-versioncode`;
+it does **not** pull APKs, use a mirror key, or upload files.
+Missing and newer version codes are candidates.
 
-    python3 -m unittest -v
+Android package paths can include split APKs. Splits are intentionally
+excluded from automatic single-APK staging, rather than uploading a broken
+partial install.
 
-Compare a provider-authorized local catalog with an operator-created JSON release manifest:
+## Privately stage apps you are permitted to redistribute
 
-    python3 detect_releases.py --catalog /private/catalog.json --manifest /private/releases.json --output /private/candidates.json
+Only for your own builds or software whose rights holder has authorized
+redistribution, create an owner-only allowlist (JSON array of package IDs),
+and a private mode-0700 staging directory. Do not include personal app data.
 
-Import, review, and attach files **only with the right to contribute them**:
+```bash
+python3 device_scan.py \\
+  --catalog /path/to/catalog.json \\
+  --pull-approved \\
+  --allowlist /private/redistribution-allowlist.json \\
+  --incoming /private/authorized-apks
+```
 
-    python3 contribution_queue.py --queue /private/queue.json import /private/candidates.json
-    python3 contribution_queue.py --queue /private/queue.json attach org.example.app 123 /private/owned-release.apk
-    python3 contribution_queue.py --queue /private/queue.json review org.example.app 123 approved
+The allowlist file must be mode 0600. Each candidate is revalidated with
+`aapt2` after ADB copying. Split packages are skipped.
 
-Create a local plan:
+`auto_contribute.py --device --pull-approved --allowlist ...` incorporates
+that inventory/staging step into its periodic detection loop, including a
+read-only dry-run. Without `--send`, it never transfers anything.
 
-    python3 authorized_upload.py plan --queue /private/queue.json --output /private/plan.json
+## Provider upload (not yet verified against the live service)
 
-Nothing is uploaded by the plan command. It works without VRSRC credentials. Keep private data and receipts outside the public website and repository, in an owner-only directory.
+When VRSRC approves the app and issues runtime credentials, its authenticated
+mirror metadata sync preserves `meta.7z` and extracts **only the official**
+`.meta/upload.config` into the private catalog data directory.
+The stored `meta-probe.json` includes a SHA256 record of that configuration.
+`provider_upload.py` verifies its position and provenance; no arbitrary
+user-named upload config can be used. The target remote must be a section in
+that official configuration.
 
-## Future authorized transfers
+The provider-specific remote naming/path layout is still unverified. The
+adapter currently requires a private operator-specified layout, so the
+**final VRSRC contribution format has not been proven**. Never invent an
+upload path or run the `--send` flag before confirming its expectations and
+obtaining permissions.
 
-The send command is **disabled unless** the operator explicitly confirms provider permission, sets both VRSRC_ACCESS_APPROVED=1 and VRSRC_UPLOAD_AUTHORIZED=1, supplies a private upload.config file, and specifies a destination that is explicitly permitted by that provider. Setting the local flags is **not** provider authorization.
+Uploads also require `VRSRC_ACCESS_APPROVED=1`,
+`VRSRC_UPLOAD_AUTHORIZED=1`, an explicit allowlist, a connected device,
+and the `--send` flag. Rclone's successful transfer is *not* evidence of
+provider acceptance. No device or mirror access is attempted during unit
+tests. The legacy manual queue/preflight tools remain offline.
 
-After receiving VRSRC's real authorization and destination instructions, the operator can use the CLI help:
-
-    python3 authorized_upload.py send --help
-
-Send uses rclone copyto for exactly one approved file per invocation, with one transfer and a one-request-per-second limit. It rechecks the file hash immediately before sending, never reads a configuration from the browser, and writes a private receipt after rclone reports success. A successful transfer alone does **not** prove VRSRC accepted the contribution. Investigate possible partial transfers before retrying.
-
-Never copy another application's upload config or API credentials into this repo or service. Only use provider-issued or otherwise explicitly authorized credentials and destinations.
-
-## Remaining limitations
-
-Provider-specific upload configuration, naming rules, contribution acceptance, and permission for a shared download website remain unverified. This generic adapter does **not** by itself satisfy VRSRC's contribution requirement, and no real submissions have been made.
-
-## Additional APK checks (V5)
-
-An APK now must be a readable ZIP container with a nonempty \`AndroidManifest.xml\`,
-not simply a file renamed to \`.apk\`. This is a structural check, not proof
-that an APK is installable, trusted, or safe to redistribute. The **send**
-command additionally requires Android \`aapt2 dump badging\` to confirm the
-embedded package ID and versionCode match the approved queue record.
-Because provider-specific packaging rules are not known, actual uploads of
-ZIP/7Z/OBB files are currently blocked. They can still be reviewed locally;
-a provider-authorized format handler can be implemented later.
-
-The older synthetic text-file \`dummy.apk\` test deliberately fails V5's
-preflight. No upload config or real VRSRC endpoint has been used.
+Only redistribute material you have rights to distribute.

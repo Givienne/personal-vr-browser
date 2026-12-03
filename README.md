@@ -12,7 +12,7 @@ permission from the relevant provider and rights holders.
 
 ## Running locally
 
-Requires Python 3.12 or newer. No `pip install` step is necessary.
+Requires Python 3.12 or newer. The offline catalog browser needs no additional\nPython packages. Approved VRSRC metadata synchronization requires `python3-httpx`\nand `python3-h2` (Ubuntu 24.04 APT packages) for mandatory HTTP/2.
 
 ```sh
 python3 app.py serve --demo
@@ -64,21 +64,21 @@ no download-all endpoint.
 `/srv/storage/vr-library`. Configure your HTTPS reverse proxy separately and
 add authentication before allowing access to private files.
 
-The code includes an experimental adapter for a single configured metadata
-source. It reads `/etc/vialenne-vr/ServerInfo.json` on the server, never from
-browser input. It does **not** bundle a provider-issued API key, and it will
-not bypass upstream access restrictions. Automatic upstream synchronization
-will fail against services that require additional authorization. The service
-will not make upstream requests until both `VRSRC_ACCESS_APPROVED=1` and a
-provider-issued `VRSRC_API_KEY` are set in its private process environment.
-That approval flag is a local safeguard, not a substitute for permission.
-Remote file listing and relay additionally require `allowDownloads: true` in
-the server-side config and permission from the provider and rights holders.
-A listing is cached for five minutes; failed listings are cached for one minute.
-Requests to list new directories are spaced by at least two seconds, and only
-two remote transfers may run at a time. rclone also uses a one-request-per-second
-TPS limit. Failed metadata syncs retry after an hour rather than continuously.
-Never place environment secrets in the public repository.
+Provider access is **developer/maintainer-only**. The public HTTP server does not
+serve remote mirror files or remote directory listings, even to logged-in friends.
+Only separately authorized local files may be served through the local download
+endpoint. Cached metadata remains readable through the private catalog browser.
+
+The provider runtime client requests a short-lived key using a client ID and
+private build secret at POST https://vrsrc.fyi/api/mirror/app-key. It caches keys
+in memory, refreshes them after refreshAfter, retries once after a mirror 403,
+and backs off after an app-key 503. The build secret is never committed.
+The mirror is pinned to https://go.srcdl1.xyz with **no redirects**. A
+persisted meta.7z plus conditional HEAD avoids repeated 150-MB downloads.\nMirror metadata requests require negotiated HTTP/2 and a User-Agent including\n`rclone/v1.7`. Failed archive extraction preserves `meta.7z` with a retry\ncooldown rather than downloading the archive again every hour.\nThe authenticated metadata archive may supply `.meta/upload.config`; the\nconfig is preserved privately, and must not be published.
+
+The source configuration lives in /etc/vialenne-vr/ServerInfo.json; credentials
+can be supplied only after approval via /etc/vialenne-vr/runtime.env (mode 0600,
+owned by root). Never check either file into Git.
 
 The repository intentionally omits server configuration, game files,
 credentials, cached catalogs and cover images.
@@ -91,38 +91,39 @@ credentials, cached catalogs and cover images.
 - `GET /covers/<package>` — cached artwork
 - `GET /api/download/<package>/<filename>` — locally hosted individual file
 
-The optional upstream endpoints are in `app.py` and `vrsrc_source.py`, but are
-not usable without appropriate provider authorization.
+There is no public remote mirror endpoint. Upstream metadata synchronization
+requires provider approval and developer-only runtime credentials.
 
-## Checking versions for contributions
+## Device-based version discovery and private contributions
 
-Version comparison and contribution review do not require a headset, ADB, or sideloading.
-An administrator can provide a JSON manifest of package IDs and Android version codes
-from an independent, authorized source. The tools in contributions/ compare this
-manifest against the cached catalog, queue candidates for review, attach authorized
-local files, verify hashes, and prepare an offline submission manifest.
+Run the read-only `contributions/device_scan.py` on the computer where your
+authorized Quest/Android device is connected. It queries the device's installed
+third-party package IDs, APK paths and version codes with ADB, then compares
+them to a locally supplied `catalog.json` (parsed from GameList.txt). Missing
+and newer packages are reported automatically; no pasted manifests or
+manually prepared release lists are needed.
 
-The generic authorized_upload.py rclone adapter supports a provider-supplied
-upload configuration and an explicitly authorized destination, but real upload
-permission, naming requirements, and VRSRC acceptance still require provider
-confirmation. It does not automatically discover releases or upload anything
-from the public site. See contributions/README.md for the operator-only workflow.
+The device inventory alone does **not** copy APKs. Copying installed APKs
+requires a separate operator-controlled JSON allowlist of packages which the
+maintainer owns or has explicit redistribution permission for. Split-APK
+installations are detected but deliberately not staged as incomplete apps.
 
-The older version_audit.py utility remains an optional way to compare an
-operator-provided Android package inventory; it is not required for normal use.
+The contribution pipeline remains administrator-only and disabled by default.
+Its rclone adapter accepts only `.meta/upload.config` extracted from the
+authenticated `meta.7z` metadata sync, with archive-presence and SHA256
+provenance checks. An arbitrary same-named file is not accepted.
+See `contributions/README.md` for safe read-only commands.
 
-## Current limitations
+**Important limitations:**
 
-- vrSrc must explicitly approve server-side access and clarify whether invited
-  friends may use the private website. No approval has been received yet.
-- Version detection, private review, and a generic gated rclone transfer adapter
-  exist, but VRSRC's authorized upload protocol and acceptance remain unverified.
-  Do not claim that the provider's contribution requirement is met yet.
-- The upstream adapter hasn't been validated with a real approved API key.
-- Access controls are the responsibility of the reverse proxy; the application
-  does not have user accounts. Restrict access before serving private files.
-- The browser UI contains no promotional or third-party links. External-link
-  restrictions still require the provider's interpretation for deployments.
+- VRSRC has not yet issued an app-specific client ID or build secret.
+- The application does not distribute mirror games to friends through the
+  developer's key.
+- The actual VRSRC upload destination layout and acceptance rules still need
+  to be verified using the official config and an approved test.
+- Live HTTP/2 mirror access, password-protected 7-Zip extraction and device
+  staging have been designed for separate integration tests. Mock tests alone
+  do not demonstrate successful VRSRC uploads.
 
 ## License
 
