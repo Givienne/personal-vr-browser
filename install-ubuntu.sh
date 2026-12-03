@@ -21,7 +21,7 @@ install -d -m 0750 -o vialenne-vr -g vialenne-vr "$DATADIR" "$DATADIR/covers" "$
 install -d -m 0750 -o root -g vialenne-vr /etc/vialenne-vr
 # Optional dependencies for VRSRC metadata sync; keep upgrade safe if offline.
 if command -v apt-get >/dev/null; then
-  DEBIAN_FRONTEND=noninteractive apt-get install -y rclone p7zip-full
+  DEBIAN_FRONTEND=noninteractive apt-get install -y rclone p7zip-full python3-httpx python3-h2
 fi
 
 # Do not touch Copyparty/Caddy or ports 80/443. Dedicated loopback-only service.
