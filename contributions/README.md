@@ -1,52 +1,68 @@
 # Private contribution tools
 
-This folder is **admin-only**. Do not expose it as HTTP endpoints, share its
-configurations, or place its staging folder beneath the website's file root.
+The contribution utilities are administrator-only; no public HTTP endpoint
+invokes them or exposes device inventory, credentials, or APKs.
 
-`auto_contribute.py` monitors a private directory of *authorized* local APK
-files. It discovers package/version metadata from each APK using Android's
-`aapt2 dump badging`, compares versions to the cached catalog, and identifies
-newer or unlisted packages without a headset, ADB, or a hand-written manifest.
+## Scan an authorized connected Quest (read-only)
 
-## Safe dry run (no credentials or network)
+On your **local computer with ADB and Quest USB debugging**, not the VPS:
 
 ```bash
-python3 auto_contribute.py \
-  --catalog /private/catalog.json \
-  --incoming /private/authorized-apks \
-  --state /private/upload-state.json
+cd contributions
+python3 device_scan.py \\
+  --catalog /path/to/catalog.json
 ```
 
-The folder should be owned by the maintainer and mode `0700`. The default
-command **does not upload** and records no successful uploads. Use `--loop`
-with `--interval 3600` for automatic periodic discovery without uploads.
+Add `--serial SERIAL` if more than one authorized device is connected.
+This performs `adb shell pm list packages -f -3 --show-versioncode`;
+it does **not** pull APKs, use a mirror key, or upload files.
+Missing and newer version codes are candidates.
 
-## Real provider contributions (disabled pending VRSRC instructions)
+Android package paths can include split APKs. Splits are intentionally
+excluded from automatic single-APK staging, rather than uploading a broken
+partial install.
 
-`provider_upload.py` is deliberately not a generic send-anywhere CLI. It
-requires a provider-issued, private `upload.config` (mode 0600) and a separate
-private path-layout file that identifies the approved remote section and the
-provider's *actual* naming rules. The layout schema is:
+## Privately stage apps you are permitted to redistribute
 
-```json
-{"remote":"<provider-upload-config-section>",
- "relativePathTemplate":"<provider-specified-directory>/{package}/{versionCode}/{filename}"}
+Only for your own builds or software whose rights holder has authorized
+redistribution, create an owner-only allowlist (JSON array of package IDs),
+and a private mode-0700 staging directory. Do not include personal app data.
+
+```bash
+python3 device_scan.py \\
+  --catalog /path/to/catalog.json \\
+  --pull-approved \\
+  --allowlist /private/redistribution-allowlist.json \\
+  --incoming /private/authorized-apks
 ```
 
-**This schema is a local adapter's mockable interface, not a VRSRC-provided
-schema.** Do not invent a production destination from this example. The
-provider's official remote, layout, and permission must be obtained first.
+The allowlist file must be mode 0600. Each candidate is revalidated with
+`aapt2` after ADB copying. Split packages are skipped.
 
-Actual uploads also require `VRSRC_ACCESS_APPROVED=1`,
-`VRSRC_UPLOAD_AUTHORIZED=1`, and the CLI `--send` flag. The scanner uses
-`rclone copyto` for one file at a time, with low request pacing and immutable
-uploads; it records a successful transfer to prevent duplicates. This only
-means `rclone` succeeded, not that the provider accepted the contribution.
+`auto_contribute.py --device --pull-approved --allowlist ...` incorporates
+that inventory/staging step into its periodic detection loop, including a
+read-only dry-run. Without `--send`, it never transfers anything.
 
-The previous CLI option accepting arbitrary `--destination` is removed.
-The rest of V5's manual queue/preflight tools remain available offline.
+## Provider upload (not yet verified against the live service)
 
-Only contribute content you own or have permission to redistribute. Never use
-unlicensed downloaded files to feed the scanner. No automatic discovery of
-new releases is possible if the private staging folder receives no new files;
-this is not a remote app-release tracker.
+When VRSRC approves the app and issues runtime credentials, its authenticated
+mirror metadata sync preserves `meta.7z` and extracts **only the official**
+`.meta/upload.config` into the private catalog data directory.
+The stored `meta-probe.json` includes a SHA256 record of that configuration.
+`provider_upload.py` verifies its position and provenance; no arbitrary
+user-named upload config can be used. The target remote must be a section in
+that official configuration.
+
+The provider-specific remote naming/path layout is still unverified. The
+adapter currently requires a private operator-specified layout, so the
+**final VRSRC contribution format has not been proven**. Never invent an
+upload path or run the `--send` flag before confirming its expectations and
+obtaining permissions.
+
+Uploads also require `VRSRC_ACCESS_APPROVED=1`,
+`VRSRC_UPLOAD_AUTHORIZED=1`, an explicit allowlist, a connected device,
+and the `--send` flag. Rclone's successful transfer is *not* evidence of
+provider acceptance. No device or mirror access is attempted during unit
+tests. The legacy manual queue/preflight tools remain offline.
+
+Only redistribute material you have rights to distribute.
