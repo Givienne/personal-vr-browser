@@ -56,10 +56,10 @@ class RealSevenZipTests(unittest.TestCase):
             config.write_text(json.dumps({
                 'baseUri':'https://go.srcdl1.xyz',
                 'password':base64.b64encode(b'fixture-password').decode('ascii')}))
-            with patch.object(source, 'SOURCE_FILE', config), \\
-                 patch.object(source, 'provider_access_enabled', return_value=True), \\
-                 patch.object(source, 'runtime_keys') as keys, \\
-                 patch.object(source, 'open_mirror', mirror.open):
+            with (patch.object(source, 'SOURCE_FILE', config),
+                  patch.object(source, 'provider_access_enabled', return_value=True),
+                  patch.object(source, 'runtime_keys') as keys,
+                  patch.object(source, 'open_mirror', mirror.open)):
                 keys.return_value.get.return_value = 'fixture-short-lived-key'
                 self.assertTrue(source.sync_metadata(data, app.parse_gamelist,
                                                      app.write_catalog), 'Actual encrypted archive did not extract')
