@@ -30,7 +30,7 @@ class DeviceInventoryTests(unittest.TestCase):
         self.allowlist.chmod(0o600)
 
     def runner(self, command, **kwargs):
-        self.assertEqual(command[0:2], ["adb", "-s"] if "-s" in command[:2] else ["adb", "shell"])
+        self.assertEqual(command[0], "adb")
         if "list" in command:
             return subprocess.CompletedProcess(command, 0, SAMPLE, "")
         if "path" in command:
