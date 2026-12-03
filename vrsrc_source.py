@@ -176,7 +176,12 @@ def _refresh_needed(data_dir: Path, meta: dict, now: float):
             _write_probe(data_dir, meta)
             return False, None, meta
         if probe.status == 405:
-            # A server without HEAD support may use conditional GET below.
+            # A server without HEAD support should not cause a giant periodic GET.
+            if (archive.is_file() and catalog.is_file()
+                    and now - float(meta.get("downloadedAt", 0)) < NO_VALIDATORS_DOWNLOAD_INTERVAL):
+                meta["checkedAt"] = now
+                _write_probe(data_dir, meta)
+                return False, None, meta
             return True, request_headers, meta
         if probe.status != 200:
             raise ValueError("Metadata change probe returned unexpected status")
@@ -196,19 +201,23 @@ def _refresh_needed(data_dir: Path, meta: dict, now: float):
 
 
 def _save_official_upload_config(extract: Path, data_dir: Path):
-    """Only metadata delivered by the pinned mirror can become provider config."""
+    """Only the mirror-delivered metadata archive can provide upload credentials."""
     matches = [p for p in extract.rglob("upload.config")
                if p.parent.name == ".meta" and p.is_file() and not p.is_symlink()]
-    if not matches:
-        return
-    if len(matches) != 1:
-        raise ValueError("Ambiguous official upload config in metadata archive")
     private = data_dir / ".meta"
-    private.mkdir(mode=0o700, exist_ok=True)
     if private.is_symlink():
         raise ValueError("Metadata configuration directory cannot be symlinked")
+    private.mkdir(mode=0o700, exist_ok=True)
     private.chmod(0o700)
     final = private / "upload.config"
+    if not matches:
+        # Never keep a stale provider uploader when a new archive removed it.
+        if final.is_symlink():
+            raise ValueError("Symlinked upload config")
+        final.unlink(missing_ok=True)
+        return None
+    if len(matches) != 1 or matches[0].stat().st_size > 1024 * 1024:
+        raise ValueError("Invalid official upload config in metadata archive")
     if final.is_symlink():
         raise ValueError("Refusing symlinked upload config")
     temp = private / ".upload.config.new"
@@ -217,6 +226,7 @@ def _save_official_upload_config(extract: Path, data_dir: Path):
         shutil.copyfileobj(src, dst)
     os.replace(temp, final)
     final.chmod(0o600)
+    return hashlib.sha256(final.read_bytes()).hexdigest()
 
 
 def sync_metadata(data_dir: Path, parse_gamelist, write_catalog, max_seconds=240):
@@ -302,8 +312,12 @@ def sync_metadata(data_dir: Path, parse_gamelist, write_catalog, max_seconds=240
                         shutil.copyfile(file, covers / file.name)
                         copied += 1
                         break
-            _save_official_upload_config(extract, data_dir)
+            official_sha = _save_official_upload_config(extract, data_dir)
             write_catalog(entries, data_dir)
+            if official_sha:
+                meta["providerConfigSha256"] = official_sha
+            else:
+                meta.pop("providerConfigSha256", None)
             meta.update(checkedAt=now, pendingParse=False)
             meta.pop("lastFailedAt", None)
             _write_probe(data_dir, meta)
