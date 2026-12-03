@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -48,7 +49,7 @@ class AutoContributionTests(unittest.TestCase):
     def test_authorized_upload_deduplicates(self):
         sender=Mock(return_value='provider:org.example.app/8/hello.apk')
         args=dict(catalog=self.catalog,incoming=self.incoming,state_file=self.state,
-                  send=True,upload_config=self.root/'upload.config',layout_file=self.root/'layout.json',
+                  send=True,upload_config=self.root/'.meta'/'upload.config',layout_file=self.root/'layout.json',
                   environ={'VRSRC_ACCESS_APPROVED':'1','VRSRC_UPLOAD_AUTHORIZED':'1'},
                   discoverer=self.discover,uploader=sender)
         self.assertEqual(len(scan_once(**args)),1)
@@ -70,9 +71,15 @@ class ProviderConfigTests(unittest.TestCase):
     def setUp(self):
         self.t=tempfile.TemporaryDirectory();self.addCleanup(self.t.cleanup)
         self.root=Path(self.t.name)
-        self.config=self.root/'upload.config'
+        metadata=self.root/'.meta'
+        metadata.mkdir(mode=0o700)
+        self.config=metadata/'upload.config'
         self.config.write_text('[vrsrc_received]\ntype = sftp\nhost = example.invalid\n')
         self.config.chmod(0o600)
+        (self.root/'meta.7z').write_bytes(b'fixture metadata archive')
+        self.probe=self.root/'meta-probe.json'
+        self.probe.write_text(json.dumps({'pendingParse':False,
+            'providerConfigSha256':hashlib.sha256(self.config.read_bytes()).hexdigest()}))
         self.layout=self.root/'layout.json'
         self.layout.write_text(json.dumps({'remote':'vrsrc_received','relativePathTemplate':'incoming/{package}/{versionCode}/{filename}'}))
         self.layout.chmod(0o600)
@@ -81,6 +88,26 @@ class ProviderConfigTests(unittest.TestCase):
         cfg,destination=provider_destination(self.config,self.layout,package='org.example.app',versionCode=8,filename='hello.apk')
         self.assertEqual(destination,'vrsrc_received:incoming/org.example.app/8/hello.apk')
         self.assertEqual(cfg,self.config)
+
+    def test_arbitrary_renamed_config_is_not_official(self):
+        spoofed=self.root/'upload.config'
+        spoofed.write_bytes(self.config.read_bytes())
+        spoofed.chmod(0o600)
+        with self.assertRaisesRegex(ValueError,'official'):
+            provider_destination(spoofed,self.layout,package='org.example.app',
+                                 versionCode=8,filename='hello.apk')
+
+    def test_tampering_invalidates_cached_provenance(self):
+        self.config.write_text('[vrsrc_received]\\ntype = local\\n')
+        with self.assertRaisesRegex(ValueError,'provenance'):
+            provider_destination(self.config,self.layout,package='org.example.app',
+                                 versionCode=8,filename='hello.apk')
+
+    def test_missing_archive_provenance_rejected(self):
+        (self.root/'meta.7z').unlink()
+        with self.assertRaisesRegex(ValueError,'provenance'):
+            provider_destination(self.config,self.layout,package='org.example.app',
+                                 versionCode=8,filename='hello.apk')
 
     def test_private_config_enforced(self):
         self.config.chmod(0o644)
