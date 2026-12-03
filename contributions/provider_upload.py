@@ -6,6 +6,7 @@ upload naming rules; the provider must issue both the config and path layout.
 from __future__ import annotations
 
 import configparser
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,12 +30,35 @@ def private_file(path: Path):
     return path.resolve(strict=True)
 
 
+def official_provider_config(config_file: Path) -> Path:
+    """Accept only config extracted by our authenticated meta.7z sync.
+
+    A renamed user-supplied rclone config is not evidence of provider origin.
+    The cached archive and the app-generated SHA256 provenance record are required.
+    """
+    config_file = private_file(config_file)
+    if config_file.name != 'upload.config' or config_file.parent.name != '.meta':
+        raise ValueError('Only the official .meta/upload.config is permitted')
+    root = config_file.parent.parent
+    archive = root / 'meta.7z'
+    record = root / 'meta-probe.json'
+    if archive.is_symlink() or not archive.is_file() or record.is_symlink():
+        raise ValueError('Missing authenticated metadata archive provenance')
+    try:
+        probe = json.loads(record.read_text('utf-8'))
+    except (ValueError, OSError) as exc:
+        raise ValueError('Missing authenticated metadata provenance') from exc
+    digest = hashlib.sha256(config_file.read_bytes()).hexdigest()
+    if (not isinstance(probe, dict) or probe.get('pendingParse') is not False
+            or probe.get('providerConfigSha256') != digest):
+        raise ValueError('Official upload configuration provenance does not match')
+    return config_file
+
+
 def provider_destination(config_file: Path, layout_file: Path, *, package: str,
                          versionCode: int, filename: str) -> tuple[Path, str]:
-    config_file = private_file(config_file)
+    config_file = official_provider_config(config_file)
     layout_file = private_file(layout_file)
-    if config_file.name != 'upload.config':
-        raise ValueError('Use the provider-issued upload.config, never an arbitrary rclone config')
     parser = configparser.ConfigParser(interpolation=None)
     with config_file.open(encoding='utf-8') as fh:
         parser.read_file(fh)
