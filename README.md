@@ -94,28 +94,36 @@ credentials, cached catalogs and cover images.
 There is no public remote mirror endpoint. Upstream metadata synchronization
 requires provider approval and developer-only runtime credentials.
 
-## Automatic, maintainer-only contributions
+## Device-based version discovery and private contributions
 
-The `contributions/auto_contribute.py` scanner discovers APK package IDs and
-version codes using `aapt2` in a private incoming directory. No headset, ADB,
-manually pasted inventory, or web upload is required. It compares discovered
-versions to the cached catalog. Repeated successful uploads are tracked locally.
+Run the read-only `contributions/device_scan.py` on the computer where your
+authorized Quest/Android device is connected. It queries the device's installed
+third-party package IDs, APK paths and version codes with ADB, then compares
+them to a locally supplied `catalog.json` (parsed from GameList.txt). Missing
+and newer packages are reported automatically; no pasted manifests or
+manually prepared release lists are needed.
 
-Its default mode is **dry-run only**. Real contributions additionally require
-provider permission, a private provider-issued `upload.config`, explicit upload
-path rules, and opt-in flags. The exact VRSRC upload configuration and upload
-naming rules have **not** been issued. Until then, no uploads can be performed.
-See `contributions/README.md` for details.
+The device inventory alone does **not** copy APKs. Copying installed APKs
+requires a separate operator-controlled JSON allowlist of packages which the
+maintainer owns or has explicit redistribution permission for. Split-APK
+installations are detected but deliberately not staged as incomplete apps.
 
-## Known limitations
+The contribution pipeline remains administrator-only and disabled by default.
+Its rclone adapter accepts only `.meta/upload.config` extracted from the
+authenticated `meta.7z` metadata sync, with archive-presence and SHA256
+provenance checks. An arbitrary same-named file is not accepted.
+See `contributions/README.md` for safe read-only commands.
 
-- VRSRC must approve the app before issuing a client ID and build secret.
-- The app does not grant friends the right to download through its developer key.
-- Automatic discovery is from an admin-owned APK staging directory, not from
-  unauthorized third-party download sources or a device.
-- VRSRC's official upload.config and destination path format are still needed.
-  A mock-tested provider uploader does not guarantee VRSRC acceptance.
-- The application must still be reviewed against VRSRC's own test fixtures.
+**Important limitations:**
+
+- VRSRC has not yet issued an app-specific client ID or build secret.
+- The application does not distribute mirror games to friends through the
+  developer's key.
+- The actual VRSRC upload destination layout and acceptance rules still need
+  to be verified using the official config and an approved test.
+- Live HTTP/2 mirror access, password-protected 7-Zip extraction and device
+  staging have been designed for separate integration tests. Mock tests alone
+  do not demonstrate successful VRSRC uploads.
 
 ## License
 
