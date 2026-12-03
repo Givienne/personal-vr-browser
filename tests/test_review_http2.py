@@ -1,12 +1,16 @@
 import unittest
 from unittest.mock import patch
-import httpx
+try:
+    import httpx
+except ImportError:
+    httpx = None
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import vrsrc_http2 as net
 
 
+@unittest.skipUnless(httpx is not None, 'Optional HTTPX/H2 client not installed')
 class MirrorTransportTests(unittest.TestCase):
     def mock_client(self, handler):
         def factory(**kwargs):
