@@ -7,6 +7,7 @@ access to the application's credential or the provider's mirror files.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import logging
@@ -17,12 +18,11 @@ import shutil
 import subprocess
 import tempfile
 import time
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, build_opener
 
 from vrsrc_runtime import (AuthenticationUnavailable, MIRROR_ORIGIN,
-                           NoRedirects, credentials_enabled, runtime_keys)
+                           credentials_enabled, runtime_keys)
+from vrsrc_http2 import open_mirror
 
 SOURCE_FILE = Path(os.environ.get("VIALENNE_SOURCE_CONFIG", "/etc/vialenne-vr/ServerInfo.json"))
 MAX_META_BYTES = 150 * 1024 * 1024
@@ -30,7 +30,7 @@ METADATA_INTERVAL = 4 * 60 * 60  # check change before downloading again
 NO_VALIDATORS_DOWNLOAD_INTERVAL = 24 * 60 * 60
 META_STATE = "meta-probe.json"
 META_ARCHIVE = "meta.7z"
-_opener = build_opener(NoRedirects())
+RETRY_FAILED_PARSE_AFTER = 24 * 60 * 60
 
 
 def provider_access_enabled() -> bool:
@@ -98,32 +98,24 @@ def source_hash(release_name: str) -> str:
     return hashlib.md5((release_name + "\n").encode("utf-8")).hexdigest()
 
 
+@contextmanager
 def _mirror_request(method: str, relative: str, headers: dict | None = None):
-    """Only one pinned mirror origin; never follow redirects, including after 403."""
+    """Acquire one short-lived key and send only to the pinned HTTP/2 mirror."""
     if not provider_access_enabled():
         raise AuthenticationUnavailable("VRSRC approval and runtime credentials required")
-    if relative != "/meta.7z":
-        raise ValueError("Only approved metadata resource is accessible by this adapter")
-    url = MIRROR_ORIGIN + relative
+    if relative != "/meta.7z" or method not in ("GET", "HEAD"):
+        raise ValueError("Only the approved metadata resource may be requested")
     keys = runtime_keys()
     for attempt in range(2):
-        key = keys.get()
-        request = Request(url, headers={**(headers or {}), "X-API-Key": key,
-                                        "User-Agent": "personal-vr-browser/1.2.3"}, method=method)
-        try:
-            response = _opener.open(request, timeout=45)
-            if response.geturl() != url:
-                response.close()
-                raise ValueError("Unexpected mirror response origin")
-            return response
-        except HTTPError as error:
-            if error.code == 304:
-                return error
-            if error.code == 403 and attempt == 0:
+        with open_mirror(method, relative, keys.get(), headers=headers) as response:
+            if response.status == 403 and attempt == 0:
                 keys.invalidate(forbidden=True)
                 continue
-            raise
-    raise AuthenticationUnavailable("Mirror authentication rejected after refresh")
+            if response.status == 403:
+                raise AuthenticationUnavailable("Mirror rejected refreshed runtime key")
+            yield response
+            return
+    raise AuthenticationUnavailable("Mirror rejected refreshed runtime key")
 
 
 def _probe_headers(data_dir: Path) -> dict:
@@ -178,34 +170,53 @@ def _refresh_needed(data_dir: Path, meta: dict, now: float):
             request_headers["If-None-Match"] = meta["etag"]
         elif meta.get("lastModified"):
             request_headers["If-Modified-Since"] = meta["lastModified"]
-    try:
-        probe = _mirror_request("HEAD", "/meta.7z", request_headers)
-    except HTTPError as exc:
-        if exc.code != 405:
-            raise
-        # Some servers disable HEAD; a conditional GET provides equivalent checks.
-        probe = None
-    if probe is not None:
-        with probe:
-            if probe.status == 304 and archive.is_file() and catalog.is_file():
-                meta["checkedAt"] = now
-                _write_probe(data_dir, meta)
-                return False, None, meta
-            if archive.is_file() and catalog.is_file() and _same_validators(probe.headers, meta):
-                meta["checkedAt"] = now
-                _write_probe(data_dir, meta)
-                return False, None, meta
-            # If provider provides no validators, avoid a 150MB GET every 4h.
-            if (archive.is_file() and catalog.is_file() and not (probe.headers.get("ETag") or probe.headers.get("Last-Modified"))
-                    and now - float(meta.get("downloadedAt", 0)) < NO_VALIDATORS_DOWNLOAD_INTERVAL):
-                meta["checkedAt"] = now
-                _write_probe(data_dir, meta)
-                return False, None, meta
-            observed = {"etag": probe.headers.get("ETag"),
-                        "lastModified": probe.headers.get("Last-Modified")}
-    else:
-        observed = {}
+    with _mirror_request("HEAD", "/meta.7z", request_headers) as probe:
+        if probe.status == 304 and archive.is_file() and catalog.is_file():
+            meta["checkedAt"] = now
+            _write_probe(data_dir, meta)
+            return False, None, meta
+        if probe.status == 405:
+            # A server without HEAD support may use conditional GET below.
+            return True, request_headers, meta
+        if probe.status != 200:
+            raise ValueError("Metadata change probe returned unexpected status")
+        if archive.is_file() and catalog.is_file() and _same_validators(probe.headers, meta):
+            meta["checkedAt"] = now
+            _write_probe(data_dir, meta)
+            return False, None, meta
+        if (archive.is_file() and catalog.is_file()
+                and not (probe.headers.get("ETag") or probe.headers.get("Last-Modified"))
+                and now - float(meta.get("downloadedAt", 0)) < NO_VALIDATORS_DOWNLOAD_INTERVAL):
+            meta["checkedAt"] = now
+            _write_probe(data_dir, meta)
+            return False, None, meta
+        observed = {"etag": probe.headers.get("ETag"),
+                    "lastModified": probe.headers.get("Last-Modified")}
     return True, request_headers, {**meta, **observed}
+
+
+def _save_official_upload_config(extract: Path, data_dir: Path):
+    """Only metadata delivered by the pinned mirror can become provider config."""
+    matches = [p for p in extract.rglob("upload.config")
+               if p.parent.name == ".meta" and p.is_file() and not p.is_symlink()]
+    if not matches:
+        return
+    if len(matches) != 1:
+        raise ValueError("Ambiguous official upload config in metadata archive")
+    private = data_dir / ".meta"
+    private.mkdir(mode=0o700, exist_ok=True)
+    if private.is_symlink():
+        raise ValueError("Metadata configuration directory cannot be symlinked")
+    private.chmod(0o700)
+    final = private / "upload.config"
+    if final.is_symlink():
+        raise ValueError("Refusing symlinked upload config")
+    temp = private / ".upload.config.new"
+    fd = os.open(temp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "wb") as dst, matches[0].open("rb") as src:
+        shutil.copyfileobj(src, dst)
+    os.replace(temp, final)
+    final.chmod(0o600)
 
 
 def sync_metadata(data_dir: Path, parse_gamelist, write_catalog, max_seconds=240):
@@ -223,13 +234,22 @@ def sync_metadata(data_dir: Path, parse_gamelist, write_catalog, max_seconds=240
     data_dir.mkdir(parents=True, exist_ok=True)
     meta = _probe_headers(data_dir)
     now = time.time()
-    try:
-        needed, conditional, meta = _refresh_needed(data_dir, meta, now)
-        if not needed:
-            return True
-    except Exception as exc:
-        logging.warning("Metadata change probe failed (%s)", type(exc).__name__)
+    archive = data_dir / META_ARCHIVE
+    # An extraction failure must not trigger another 150-MB download.
+    reuse_cached = archive.is_file() and (meta.get("pendingParse")
+                                          or not (data_dir / "catalog.json").is_file())
+    if reuse_cached and now - float(meta.get("lastFailedAt", 0)) < RETRY_FAILED_PARSE_AFTER:
         return False
+    if not reuse_cached:
+        try:
+            needed, conditional, meta = _refresh_needed(data_dir, meta, now)
+            if not needed:
+                return True
+        except Exception as exc:
+            logging.warning("Metadata change probe failed (%s)", type(exc).__name__)
+            return False
+    else:
+        conditional = None
     write_state(data_dir, "syncing")
     try:
         extractor = shutil.which("7zz") or shutil.which("7z")
@@ -240,23 +260,28 @@ def sync_metadata(data_dir: Path, parse_gamelist, write_catalog, max_seconds=240
             incoming = base / "meta.7z"
             extract = base / "unpacked"
             extract.mkdir()
-            response = _mirror_request("GET", "/meta.7z", conditional)
-            with response:
-                if response.status == 304:
-                    if (data_dir / META_ARCHIVE).is_file():
-                        meta["checkedAt"] = now
-                        _write_probe(data_dir, meta)
-                        write_state(data_dir, "ready")
-                        return True
-                    raise ValueError("Received 304 with no cached archive")
-                if response.status != 200:
-                    raise ValueError("Metadata request returned an unexpected status")
-                meta["etag"] = response.headers.get("ETag") or meta.get("etag")
-                meta["lastModified"] = response.headers.get("Last-Modified") or meta.get("lastModified")
-                _download_stream(response, incoming)
-            # The archive password is supplied by the provider's private configuration.
+            if not reuse_cached:
+                with _mirror_request("GET", "/meta.7z", conditional) as response:
+                    if response.status == 304:
+                        if archive.is_file():
+                            meta["checkedAt"] = now
+                            _write_probe(data_dir, meta)
+                            write_state(data_dir, "ready")
+                            return True
+                        raise ValueError("Received 304 without cached metadata")
+                    if response.status != 200:
+                        raise ValueError("Metadata request returned unexpected status")
+                    meta["etag"] = response.headers.get("ETag") or meta.get("etag")
+                    meta["lastModified"] = response.headers.get("Last-Modified") or meta.get("lastModified")
+                    _download_stream(response, incoming)
+                # Persist *before* attempting 7-Zip so crashes never cause a re-download.
+                os.replace(incoming, archive)
+                meta.update(checkedAt=now, downloadedAt=now, pendingParse=True)
+                meta.pop("lastFailedAt", None)
+                _write_probe(data_dir, meta)
             password = decoded_archive_password(config)
-            subprocess.run([extractor, "x", "-y", "-p", str(incoming), f"-o{extract}"],
+            # No bare -p. With stdin piped, 7-Zip prompts and reads the password.
+            subprocess.run([extractor, "x", "-y", str(archive), f"-o{extract}"],
                            input=password + "\n", capture_output=True, text=True,
                            check=True, timeout=max_seconds)
             gamelists = [p for p in extract.rglob("*")
@@ -277,14 +302,18 @@ def sync_metadata(data_dir: Path, parse_gamelist, write_catalog, max_seconds=240
                         shutil.copyfile(file, covers / file.name)
                         copied += 1
                         break
+            _save_official_upload_config(extract, data_dir)
             write_catalog(entries, data_dir)
-            os.replace(incoming, data_dir / META_ARCHIVE)
-            meta.update(checkedAt=now, downloadedAt=now)
+            meta.update(checkedAt=now, pendingParse=False)
+            meta.pop("lastFailedAt", None)
             _write_probe(data_dir, meta)
             logging.info("VRSRC metadata updated: %s games, %s covers, %s skipped", len(entries), copied, skipped)
         write_state(data_dir, "ready", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         return True
     except Exception as exc:
         logging.error("VRSRC metadata sync failed (%s)", type(exc).__name__)
+        if archive.is_file() and meta.get("pendingParse"):
+            meta["lastFailedAt"] = now
+            _write_probe(data_dir, meta)
         write_state(data_dir, "error")
         return False
