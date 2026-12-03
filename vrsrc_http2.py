@@ -6,7 +6,10 @@ The runtime key is never written to logs or passed in a command line.
 from __future__ import annotations
 
 from contextlib import contextmanager
-import httpx
+try:
+    import httpx
+except ImportError:  # Catalog browsing must work without optional mirror dependencies.
+    httpx = None
 
 from vrsrc_runtime import MIRROR_ORIGIN
 
@@ -43,6 +46,8 @@ def open_mirror(method, relative, key, *, headers=None, client_factory=None):
         raise ValueError("Unapproved mirror request")
     if not isinstance(key, str) or not key or any(c in key for c in "\r\n"):
         raise ValueError("Invalid runtime key")
+    if httpx is None:
+        raise MirrorProtocolError("Approved mirror sync needs python3-httpx and python3-h2")
     url = MIRROR_ORIGIN + relative
     extra = dict(headers or {})
     if any(str(name).lower() in ("x-api-key", "host", "user-agent") for name in extra):
