@@ -12,7 +12,7 @@ permission from the relevant provider and rights holders.
 
 ## Running locally
 
-Requires Python 3.12 or newer. No `pip install` step is necessary.
+Requires Python 3.12 or newer. The offline catalog browser needs no additional\nPython packages. Approved VRSRC metadata synchronization requires `python3-httpx`\nand `python3-h2` (Ubuntu 24.04 APT packages) for mandatory HTTP/2.
 
 ```sh
 python3 app.py serve --demo
@@ -74,7 +74,7 @@ private build secret at POST https://vrsrc.fyi/api/mirror/app-key. It caches key
 in memory, refreshes them after refreshAfter, retries once after a mirror 403,
 and backs off after an app-key 503. The build secret is never committed.
 The mirror is pinned to https://go.srcdl1.xyz with **no redirects**. A
-persisted meta.7z plus conditional HEAD avoids repeated 150-MB downloads.
+persisted meta.7z plus conditional HEAD avoids repeated 150-MB downloads.\nMirror metadata requests require negotiated HTTP/2 and a User-Agent including\n`rclone/v1.7`. Failed archive extraction preserves `meta.7z` with a retry\ncooldown rather than downloading the archive again every hour.\nThe authenticated metadata archive may supply `.meta/upload.config`; the\nconfig is preserved privately, and must not be published.
 
 The source configuration lives in /etc/vialenne-vr/ServerInfo.json; credentials
 can be supplied only after approval via /etc/vialenne-vr/runtime.env (mode 0600,
